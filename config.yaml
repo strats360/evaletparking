@@ -1,0 +1,228 @@
+# =============================================================================
+# Indian ETF Tactical Allocation Backtest — configuration
+# -----------------------------------------------------------------------------
+# Every number that drives the backtest lives here. Nothing in src/ hard-codes a
+# strategy parameter; the engine is a pure function of this file + the data.
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# DATA
+# ---------------------------------------------------------------------------
+data:
+  # Directory scanned for CSV/XLSX files. The loader auto-detects which file and
+  # which column holds Nifty / Gold / Silver / BankNifty / LiquidBees — it never
+  # assumes a filename. See src/etfbacktest/dataio.py.
+  raw_dir: data/raw
+
+  # Kaggle dataset slug. `python backtest.py --download` uses the Kaggle API
+  # (needs ~/.kaggle/kaggle.json). If kaggle.com is unreachable, download the
+  # dataset by hand and unzip it into raw_dir — detection is filename-agnostic.
+  kaggle_dataset: vivek468/sip-dataset-nifty-banknifty-gold-and-silver
+
+  # Preferred price column, in order. First match wins per asset.
+  price_column_priority: ["adj close", "adjusted close", "adj_close", "close", "price", "nav", "value"]
+
+  # Explicit overrides, if auto-detection ever picks wrong. Format:
+  #   nifty: {file: "NIFTY50.csv", column: "Adj Close"}
+  overrides: {}
+
+  # Rows whose price is non-positive / non-numeric are dropped (logged, never
+  # silently interpolated). Gaps inside a series are forward-filled only up to
+  # this many observations, so a long hole is never papered over.
+  max_forward_fill: 3
+
+  # If two files disagree about the same asset, prefer the one with more history.
+  duplicate_asset_policy: longest_history
+
+# ---------------------------------------------------------------------------
+# BACKTEST WINDOW & CASHFLOWS
+# ---------------------------------------------------------------------------
+backtest:
+  start: null            # null => earliest date common to all required assets
+  end: null              # null => latest available date
+  initial_capital: 500000.0
+  monthly_sip: 25000.0
+  sip_timing: month_end  # month_end | month_begin — the trading day used each month
+  # Invest the initial capital on the first execution date at that date's target
+  # weights (true) or hold it in the LiquidBees sleeve until signals say
+  # otherwise (false).
+  invest_initial_at_target: true
+  currency_symbol: "₹"
+
+# ---------------------------------------------------------------------------
+# LIQUIDBEES — PROXY ASSUMPTION, NOT MARKET DATA
+# ---------------------------------------------------------------------------
+# LiquidBees (Nippon India ETF Liquid BeES) keeps a constant ~Rs.1000 NAV and pays
+# daily dividends, so its *total return* is what matters. The Kaggle SIP dataset
+# does not ship a LiquidBees series. Unless a real series is detected in raw_dir,
+# the engine builds a synthetic total-return index compounding at the rate below.
+# This is an ASSUMPTION. It is tagged as such in every CSV, chart and report.
+liquidbees:
+  mode: proxy                 # proxy | data | auto  (auto = use data if detected)
+  proxy_annual_return: 0.035  # 3.5% p.a., inside the 3-4% band requested
+  proxy_daycount: 365.25
+  # Sensitivity runs re-price the whole backtest at each of these rates.
+  proxy_sensitivity_rates: [0.03, 0.035, 0.04]
+
+# ---------------------------------------------------------------------------
+# COSTS — all configurable, applied on every rupee traded
+# ---------------------------------------------------------------------------
+costs:
+  transaction_bps: 10.0      # brokerage + STT + exchange + GST, per side, bps of notional
+  slippage_bps: 5.0          # market impact / bid-ask, per side
+  # Annual expense ratio (TER) of the ETF, accrued continuously against units.
+  # LIQUIDBEES is 0 by default because `liquidbees.proxy_annual_return` is already
+  # a NET total return — charging a TER on top would double-count the fee. Set it
+  # to ~0.0065 only if you supply a real, gross LiquidBees series.
+  expense_ratio_annual:
+    NIFTY: 0.0020
+    GOLD: 0.0050
+    LIQUIDBEES: 0.0000
+  # Per-asset cost overrides (bps, per side). LiquidBees trades are ~frictionless.
+  per_asset_bps:
+    LIQUIDBEES: {transaction_bps: 1.0, slippage_bps: 0.0}
+
+# ---------------------------------------------------------------------------
+# SIGNALS — strictly point-in-time
+# ---------------------------------------------------------------------------
+signals:
+  # 200-day moving average when daily data exists.
+  dma_window_days: 200
+  # If only monthly data exists, 200 trading days ~ 9.5 months -> 10-month MA.
+  # The engine flags this as an APPROXIMATION in the validation report and the
+  # HTML output; it never silently pretends to be a true 200-DMA.
+  monthly_ma_months: 10
+  # Look-ahead guard: the signal for an execution date uses data up to and
+  # including the bar this many bars EARLIER. 1 = strictly prior close.
+  # 0 would mean deciding on the same close you trade at (mild look-ahead).
+  lag_bars: 1
+  # Minimum observations before the MA is considered valid. Until then the
+  # strategy falls back to its base allocation.
+  min_periods_fraction: 1.0
+
+# ---------------------------------------------------------------------------
+# STRATEGY PARAMETERS
+# ---------------------------------------------------------------------------
+strategy:
+  base_allocation:
+    NIFTY: 0.50
+    GOLD: 0.20
+    LIQUIDBEES: 0.30
+
+  # Tactical Nifty weight as a function of (price / MA - 1), in percent.
+  # Read as: distance >= min_pct and < max_pct  ->  nifty_weight.
+  # null = unbounded. Bands must tile the real line with no gaps.
+  tactical_bands:
+    - {min_pct: 10.0,  max_pct: null,  nifty_weight: 0.30, label: ">10% above 200-DMA"}
+    - {min_pct: 5.0,   max_pct: 10.0,  nifty_weight: 0.40, label: "5-10% above"}
+    - {min_pct: -5.0,  max_pct: 5.0,   nifty_weight: 0.50, label: "-5% to +5%"}
+    - {min_pct: -10.0, max_pct: -5.0,  nifty_weight: 0.60, label: "5-10% below"}
+    - {min_pct: -15.0, max_pct: -10.0, nifty_weight: 0.70, label: "10-15% below"}
+    - {min_pct: null,  max_pct: -15.0, nifty_weight: 0.80, label: ">15% below"}
+
+  # How the non-Nifty remainder is split. proportional_to_base keeps the base
+  # gold:liquidbees ratio (20:30 -> 40%:60% of the remainder).
+  remainder_split: proportional_to_base   # proportional_to_base | fixed_gold
+  fixed_gold_weight: 0.20                 # used only when remainder_split == fixed_gold
+
+  # ---- Strategy 4: tactical + staged drawdown deployment ----
+  drawdown_deployment:
+    enabled_for: ["tactical_drawdown"]
+    # Nifty drawdown (from its own running peak) at which each tranche fires.
+    thresholds: [0.10, 0.125, 0.15, 0.20, 0.25]
+    # Fraction of the emergency reserve released at each threshold.
+    tranche_fractions: [0.20, 0.20, 0.20, 0.20, 0.20]
+    # episode_start: tranches are fractions of the reserve measured when the
+    #   first threshold of the episode fired ("divide the emergency capital
+    #   into 5 tranches"). current: fractions of the reserve at each firing.
+    tranche_base: episode_start
+    # An episode ends (and tranches re-arm) once Nifty's drawdown recovers to
+    # shallower than this.
+    reset_recovery_drawdown: 0.05
+    # Never let deployment push the LiquidBees sleeve below this weight.
+    min_liquidbees_weight_after_deploy: 0.0
+    # Deployed capital goes here.
+    deploy_into: NIFTY
+
+# ---------------------------------------------------------------------------
+# REBALANCING
+# ---------------------------------------------------------------------------
+rebalancing:
+  # Policies evaluated for every strategy: monthly | quarterly | threshold | none
+  policies: ["monthly", "quarterly", "threshold"]
+  default_policy: monthly
+  # threshold policy: rebalance only when some asset deviates from target by
+  # more than this many PERCENTAGE POINTS.
+  threshold_band_pp: 10.0
+  # full  = when triggered, restore every asset to target
+  # partial = only pull the offending asset(s) back to target
+  threshold_mode: full
+  quarter_months: [3, 6, 9, 12]
+  # Between rebalances the monthly SIP is deployed at target weights (buy-only).
+  contributions_always_at_target: true
+
+# ---------------------------------------------------------------------------
+# METRICS
+# ---------------------------------------------------------------------------
+metrics:
+  risk_free_annual: 0.06     # ~India 10y / T-bill; used by Sharpe & Sortino
+  periods_per_year: 12       # monthly execution grid
+  rolling_cagr_years: 3
+  xirr_guess: 0.12
+  # Risk metrics are computed on the time-weighted return index (contributions
+  # removed). Portfolio-value drawdown is reported separately for context.
+  drawdown_basis: twr        # twr | portfolio_value
+
+# ---------------------------------------------------------------------------
+# CRASH WINDOWS
+# ---------------------------------------------------------------------------
+# Windows outside the data range are reported as UNAVAILABLE, never estimated.
+crash_windows:
+  - {name: "2008 Global Financial Crisis", start: "2008-01-01", end: "2009-03-31"}
+  - {name: "2011 Correction",              start: "2011-01-01", end: "2011-12-31"}
+  - {name: "2015-16 Correction",           start: "2015-03-01", end: "2016-02-29"}
+  - {name: "2020 COVID Crash",             start: "2020-01-15", end: "2020-06-30"}
+  - {name: "2022 Correction",              start: "2022-01-01", end: "2022-06-30"}
+  - {name: "2024-25 Period",               start: "2024-01-01", end: "2025-12-31"}
+# Lookback used to report "reserve available BEFORE the correction".
+crash_pre_window_months: 1
+
+# ---------------------------------------------------------------------------
+# PARAMETER SENSITIVITY / ROBUSTNESS
+# ---------------------------------------------------------------------------
+sensitivity:
+  run: true
+  # First rung of the deployment ladder. Higher rungs are generated by adding
+  # ladder_offsets_pp (so 10% -> 10/12.5/15/20/25, matching the base config).
+  drawdown_first_threshold: [0.05, 0.10, 0.15, 0.20]
+  ladder_offsets_pp: [0.0, 2.5, 5.0, 10.0, 15.0, 20.0]
+  n_tranches: [3, 4, 5, 6]
+  rebalance_band_pp: [5.0, 10.0, 15.0]
+  # (nifty, gold) base pairs; LiquidBees takes the remainder.
+  base_allocations:
+    - [0.50, 0.20]
+    - [0.40, 0.20]
+    - [0.60, 0.20]
+    - [0.50, 0.30]
+    - [0.40, 0.30]
+    - [0.60, 0.10]
+  # Robustness: each combination is scored in every sub-period, then ranked.
+  # Winners are chosen on mean rank + rank stability, NOT best single result.
+  robustness:
+    objective: calmar        # calmar | sharpe | sortino | cagr_twr
+    subperiod_scheme: halves_thirds_and_rolling
+    rolling_window_years: 5
+    rolling_step_years: 2
+    min_months_per_subperiod: 36
+
+# ---------------------------------------------------------------------------
+# OUTPUT
+# ---------------------------------------------------------------------------
+output:
+  results_dir: results
+  charts_dir: charts
+  html_report: results/backtest_report.html
+  chart_dpi: 130
+  chart_format: png
+  embed_charts_in_html: true
+  float_format: "%.4f"

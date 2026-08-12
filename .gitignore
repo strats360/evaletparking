@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.DS_Store
+
+# Raw market data is not redistributed — fetch it from Kaggle (see README.md).
+data/raw/*
+!data/raw/.gitkeep

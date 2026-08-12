@@ -1,0 +1,123 @@
+"""Synthetic fixture generator — for exercising the pipeline, never for analysis.
+
+This exists because the Kaggle download can be unavailable (locked-down network,
+no API token) and a backtester with no data cannot be run, reviewed or tested.
+It writes files whose names start with ``SYNTHETIC_`` and a ``PROVENANCE.json``
+marking the source as ``synthetic-demo``; the loader picks that up and every
+chart, CSV and report section downstream is stamped accordingly.
+
+The series are random walks with scripted stress episodes.  They are NOT
+simulations of the Indian market and no number derived from them says anything
+about Nifty, gold, or any real instrument.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+
+import numpy as np
+import pandas as pd
+
+# Scripted stress episodes: (start, end, annualised drift, annualised vol).
+# Placed on real crisis dates purely so the crash-window plumbing has something
+# to bite on when the pipeline is smoke-tested.
+_REGIMES = [
+    ("2008-01-01", "2009-03-31", -0.55, 0.42),
+    ("2011-01-01", "2011-12-31", -0.22, 0.26),
+    ("2015-03-01", "2016-02-29", -0.18, 0.22),
+    ("2020-01-20", "2020-03-31", -1.60, 0.70),
+    ("2020-04-01", "2021-12-31", 0.34, 0.20),
+    ("2022-01-01", "2022-06-30", -0.24, 0.24),
+]
+
+
+def generate_fixture(out_dir: str, start: str = "2005-01-03", end: str = "2025-12-31",
+                     seed: int = 20240101) -> list[str]:
+    """Write the synthetic CSVs and the provenance marker; return the paths written."""
+    os.makedirs(out_dir, exist_ok=True)
+    rng = np.random.default_rng(seed)
+
+    dates = pd.bdate_range(start=start, end=end)
+    n = len(dates)
+
+    drift = np.full(n, 0.11)
+    vol = np.full(n, 0.17)
+    for regime_start, regime_end, regime_drift, regime_vol in _REGIMES:
+        mask = (dates >= pd.Timestamp(regime_start)) & (dates <= pd.Timestamp(regime_end))
+        drift[mask] = regime_drift
+        vol[mask] = regime_vol
+
+    dt = 1.0 / 252.0
+    market = rng.standard_normal(n)              # common factor
+    idio_eq = rng.standard_normal(n)
+    idio_gold = rng.standard_normal(n)
+    idio_silver = rng.standard_normal(n)
+
+    def walk(level: float, mu: np.ndarray, sigma: np.ndarray, shocks: np.ndarray) -> np.ndarray:
+        steps = (mu - 0.5 * sigma ** 2) * dt + sigma * np.sqrt(dt) * shocks
+        return level * np.exp(np.cumsum(steps))
+
+    nifty = walk(2000.0, drift, vol, 0.85 * market + 0.53 * idio_eq)
+    bank = walk(4000.0, drift * 1.15, vol * 1.25, 0.80 * market + 0.60 * idio_eq)
+
+    # Gold: mildly negatively correlated with the equity factor, so the stress
+    # episodes actually put the diversification machinery under load.
+    gold_vol = np.full(n, 0.14)
+    gold_drift = np.full(n, 0.09)
+    for regime_start, regime_end, regime_drift, _ in _REGIMES:
+        if regime_drift < 0:
+            mask = (dates >= pd.Timestamp(regime_start)) & (dates <= pd.Timestamp(regime_end))
+            gold_drift[mask] = 0.22
+            gold_vol[mask] = 0.19
+    gold = walk(6000.0, gold_drift, gold_vol, -0.25 * market + 0.97 * idio_gold)
+    silver = walk(11000.0, gold_drift * 1.1, gold_vol * 1.6, -0.20 * market + 0.98 * idio_silver)
+
+    paths: list[str] = []
+
+    # Deliberately awkward shapes so detection is genuinely exercised:
+    # OHLCV with an "Adj Close" that must beat "Close", a wide two-asset file,
+    # a "Bank Nifty" file that must not be mistaken for Nifty, and a few holes.
+    nifty_frame = pd.DataFrame({
+        "Date": dates.strftime("%d-%m-%Y"),
+        "Open": np.round(nifty * (1 + rng.normal(0, 0.002, n)), 2),
+        "High": np.round(nifty * (1 + abs(rng.normal(0, 0.004, n))), 2),
+        "Low": np.round(nifty * (1 - abs(rng.normal(0, 0.004, n))), 2),
+        "Close": np.round(nifty * 0.998, 2),
+        "Adj Close": np.round(nifty, 2),
+        "Volume": rng.integers(1e6, 9e6, n),
+    })
+    holes = rng.choice(n, size=max(1, n // 400), replace=False)
+    nifty_frame.loc[holes, "Adj Close"] = np.nan          # missing-value handling
+    path = os.path.join(out_dir, "SYNTHETIC_NIFTY_50.csv")
+    nifty_frame.to_csv(path, index=False)
+    paths.append(path)
+
+    wide = pd.DataFrame({
+        "Date": dates.strftime("%Y-%m-%d"),
+        "Gold Price (INR/10g)": np.round(gold, 2),
+        "Silver Price (INR/kg)": np.round(silver, 2),
+    })
+    wide = pd.concat([wide, wide.iloc[[-1]]], ignore_index=True)   # duplicate date handling
+    path = os.path.join(out_dir, "SYNTHETIC_GOLD_SILVER_MONTHLY_AND_DAILY.csv")
+    wide.to_csv(path, index=False)
+    paths.append(path)
+
+    path = os.path.join(out_dir, "SYNTHETIC_BANK_NIFTY.csv")
+    pd.DataFrame({"Date": dates.strftime("%Y-%m-%d"), "Close": np.round(bank, 2)}).to_csv(path, index=False)
+    paths.append(path)
+
+    marker = os.path.join(out_dir, "PROVENANCE.json")
+    with open(marker, "w", encoding="utf-8") as fh:
+        json.dump({
+            "source": "synthetic-demo",
+            "detail": ("Generated by src/etfbacktest/synthetic.py because the Kaggle dataset was "
+                       "unreachable. These are random walks with scripted stress episodes, NOT "
+                       "market data. Delete this directory's contents and unzip the real Kaggle "
+                       "dataset here to produce real results."),
+            "generator_seed": seed,
+            "generated_range": [str(dates[0].date()), str(dates[-1].date())],
+            "kaggle_dataset": "vivek468/sip-dataset-nifty-banknifty-gold-and-silver",
+        }, fh, indent=2)
+    paths.append(marker)
+    return paths

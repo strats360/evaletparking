@@ -1,0 +1,19 @@
+# Core backtest stack
+pandas>=2.0
+numpy>=1.24
+scipy>=1.10
+matplotlib>=3.7
+PyYAML>=6.0
+
+# Tests
+pytest>=7.4
+
+# Optional: only needed for `python backtest.py --download`.
+# The dataset can equally be downloaded by hand and unzipped into data/raw/ —
+# file and column detection does not depend on filenames.
+kaggle>=1.6
+
+# Optional: not used by the default pipeline. The Kaggle dataset is the input;
+# yfinance is here only if you want to extend the loader with an online source
+# (e.g. ^NSEI or GOLDBEES.NS). Nothing in src/ imports it.
+yfinance>=0.2.40

@@ -1,0 +1,4 @@
+asset,source_file,source_column,observations,date_min,date_max,frequency,missing_values,forward_filled,duplicate_dates,non_positive_dropped,is_proxy_assumption,proxy_note
+NIFTY,SYNTHETIC_NIFTY_50.csv,Adj Close,5478,2005-01-03,2025-12-31,daily,13,13,0,0,False,
+GOLD,SYNTHETIC_GOLD_SILVER_MONTHLY_AND_DAILY.csv,Gold Price (INR/10g),5478,2005-01-03,2025-12-31,daily,0,0,1,0,False,
+LIQUIDBEES,(none — synthetic proxy),(none — synthetic proxy),5478,2005-01-03,2025-12-31,daily,0,0,0,0,True,3.50% p.a. total return proxy

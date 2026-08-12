@@ -1,0 +1,4 @@
+file,rows,date_column,date_min,date_max,duplicate_dates,detected_series,unused_columns,parse_error,all_columns
+SYNTHETIC_BANK_NIFTY.csv,5478,Date,2005-01-03,2025-12-31,0,BANKNIFTY<-Close,,,"Date, Close"
+SYNTHETIC_GOLD_SILVER_MONTHLY_AND_DAILY.csv,5479,Date,2005-01-03,2025-12-31,1,"GOLD<-Gold Price (INR/10g), SILVER<-Silver Price (INR/kg)",,,"Date, Gold Price (INR/10g), Silver Price (INR/kg)"
+SYNTHETIC_NIFTY_50.csv,5478,Date,2005-01-03,2025-12-31,0,NIFTY<-Adj Close,"Close, High, Low, Open, Volume",,"Date, Open, High, Low, Close, Adj Close, Volume"
